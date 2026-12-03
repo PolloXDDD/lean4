@@ -27,21 +27,68 @@ jobs:
           sudo apt-get install -y cmake ninja-build clang lld libgmp-dev libuv1-dev libssl-dev zlib1g-dev pkg-config ccache
           pkg-config --modversion libuv openssl gmp
           "$CC" --print-target-triple
+      - name: Fingerprint compiler inputs
+        id: compiler-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint="$(
+            {
+              git ls-tree HEAD src stage0 CMakeLists.txt CMakePresets.json script lean-toolchain
+              sha256sum .github/workflows/quaternion-pnp.yml
+              cat /etc/os-release
+              uname -m
+              cmake --version
+              "$CC" --version
+              "$CXX" --version
+              ldd --version
+              dpkg-query -W -f='${Package} ${Version}\n' clang lld libgmp-dev libuv1-dev libssl-dev zlib1g-dev libc6 libstdc++6
+            } | sha256sum | cut -d ' ' -f 1
+          )"
+          echo "key=lean-stage1-v1-$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore fork-built compiler
+        id: lean-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .lean-compiler
+          key: ${{ steps.compiler-key.outputs.key }}
       - name: Configure the fork
+        if: steps.lean-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           cmake --preset release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DSTAGE0_CMAKE_C_COMPILER="$CC" -DSTAGE0_CMAKE_CXX_COMPILER="$CXX" -DSTAGE1_CMAKE_C_COMPILER="$CC" -DSTAGE1_CMAKE_CXX_COMPILER="$CXX" 2>&1 | tee quaternion-configure.log
       - name: Build the fork's Lean compiler
+        if: steps.lean-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           cmake --build build/release --target stage1 --parallel 4 2>&1 | tee quaternion-build.log
+      - name: Install standalone stage1 compiler
+        if: steps.lean-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --install build/release/stage1 --prefix "$PWD/.lean-compiler" 2>&1 | tee quaternion-install.log
+      - name: Smoke-test compiler and standard library
+        shell: bash
+        run: |
+          set -euo pipefail
+          LEAN="$PWD/.lean-compiler/bin/lean"
+          "$LEAN" --version
+          printf 'import Lean\nexample : (2 : Nat) + 2 = 4 := by decide\n' > "$RUNNER_TEMP/quaternion-smoke.lean"
+          "$LEAN" "$RUNNER_TEMP/quaternion-smoke.lean"
+      - name: Save validated compiler before checking research proofs
+        if: steps.lean-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .lean-compiler
+          key: ${{ steps.compiler-key.outputs.key }}
       - name: Check formalization with stage1
         shell: bash
         run: |
           set -euo pipefail
-          LEAN="$PWD/build/release/stage1/bin/lean"
+          LEAN="$PWD/.lean-compiler/bin/lean"
           "$LEAN" --version
           if grep -nE '(^|[^[:alnum:]_])(sorry|admit|axiom)([^[:alnum:]_]|$)' Formalization/PvsNP/Model.lean; then
             echo 'Forbidden proof placeholder or axiom declaration'
@@ -59,5 +106,6 @@ jobs:
           path: |
             quaternion-configure.log
             quaternion-build.log
+            quaternion-install.log
             quaternion-verification.log
           if-no-files-found: ignore

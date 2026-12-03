@@ -1,0 +1,49 @@
+name: Quaternion PNP formalization
+on:
+  push:
+    branches: [pnp-quaternion-formalization]
+    paths:
+      - 'Formalization/PvsNP/**'
+      - '.github/workflows/quaternion-pnp.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang lld libgmp-dev ccache
+      - name: Configure the fork
+        run: cmake --preset release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+      - name: Build the fork's Lean compiler
+        run: cmake --build build/release --target stage1 --parallel 4
+      - name: Check formalization with stage1
+        shell: bash
+        run: |
+          set -euo pipefail
+          LEAN="$PWD/build/release/stage1/bin/lean"
+          "$LEAN" --version
+          if grep -nE '(^|[^[:alnum:]_])(sorry|admit|axiom)([^[:alnum:]_]|$)' Formalization/PvsNP/Model.lean; then
+            echo 'Forbidden proof placeholder or axiom declaration'
+            exit 1
+          fi
+          "$LEAN" Formalization/PvsNP/Model.lean 2>&1 | tee quaternion-verification.log
+          if grep -q 'sorryAx' quaternion-verification.log; then
+            exit 1
+          fi
+      - name: Upload proof-check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quaternion-verification
+          path: quaternion-verification.log
+          if-no-files-found: ignore

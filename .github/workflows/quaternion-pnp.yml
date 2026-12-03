@@ -14,6 +14,9 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    env:
+      CC: /usr/bin/clang
+      CXX: /usr/bin/clang++
     steps:
       - uses: actions/checkout@v6
         with:
@@ -21,11 +24,19 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang lld libgmp-dev ccache
+          sudo apt-get install -y cmake ninja-build clang lld libgmp-dev libuv1-dev libssl-dev zlib1g-dev pkg-config ccache
+          pkg-config --modversion libuv openssl gmp
+          "$CC" --print-target-triple
       - name: Configure the fork
-        run: cmake --preset release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset release -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DSTAGE0_CMAKE_C_COMPILER="$CC" -DSTAGE0_CMAKE_CXX_COMPILER="$CXX" -DSTAGE1_CMAKE_C_COMPILER="$CC" -DSTAGE1_CMAKE_CXX_COMPILER="$CXX" 2>&1 | tee quaternion-configure.log
       - name: Build the fork's Lean compiler
-        run: cmake --build build/release --target stage1 --parallel 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/release --target stage1 --parallel 4 2>&1 | tee quaternion-build.log
       - name: Check formalization with stage1
         shell: bash
         run: |
@@ -42,8 +53,11 @@ jobs:
           fi
       - name: Upload proof-check log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quaternion-verification
-          path: quaternion-verification.log
+          path: |
+            quaternion-configure.log
+            quaternion-build.log
+            quaternion-verification.log
           if-no-files-found: ignore
